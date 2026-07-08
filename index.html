@@ -1,0 +1,1884 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1" />
+<title>연차관리</title>
+<link rel="icon" href="data:,">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #F6F7FA; font-family: 'Apple SD Gothic Neo', Pretendard, -apple-system, BlinkMacSystemFont, sans-serif; }
+  input, button { font-family: inherit; }
+  button { -webkit-tap-highlight-color: transparent; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+
+<script>
+const {
+  useState,
+  useEffect,
+  useMemo,
+  useCallback
+} = React;
+
+/* =========================================================
+   ⚠️ 설치하시는 분이 아래 두 값을 꼭 채워주세요
+   1) SCRIPT_URL: Apps Script 배포 후 나오는 "웹 앱 URL"
+      (AppsScript.gs 파일의 설치 안내 참고)
+========================================================= */
+const SCRIPT_URL = "https://script.google.com/macros/s/AKfycbx99S-34GIH_iSnIs7OZHyNjoZYs74kDcsl3XAL-02BDvdB1HTkmwZASQzv1_wWLvkk/exec";
+
+/* ---------------------------------------------------------
+   상수 / 유틸
+--------------------------------------------------------- */
+const HOURS_PER_DAY = 8;
+const LEAVE_TYPES = {
+  full: {
+    label: "연차",
+    hours: 8,
+    icon: "📅",
+    short: "연차"
+  },
+  am: {
+    label: "오전반차",
+    hours: 4,
+    icon: "☀️",
+    short: "오전반"
+  },
+  pm: {
+    label: "오후반차",
+    hours: 4,
+    icon: "🌇",
+    short: "오후반"
+  },
+  two: {
+    label: "2시간연차",
+    hours: 2,
+    icon: "⏱️",
+    short: "2시간"
+  }
+};
+const HOLIDAYS_2026 = [{
+  date: "2026-01-01",
+  name: "신정"
+}, {
+  date: "2026-02-16",
+  name: "설날 연휴"
+}, {
+  date: "2026-02-17",
+  name: "설날"
+}, {
+  date: "2026-02-18",
+  name: "설날 연휴"
+}, {
+  date: "2026-03-01",
+  name: "삼일절"
+}, {
+  date: "2026-03-02",
+  name: "대체공휴일"
+}, {
+  date: "2026-05-05",
+  name: "어린이날"
+}, {
+  date: "2026-05-24",
+  name: "부처님오신날"
+}, {
+  date: "2026-05-25",
+  name: "대체공휴일"
+}, {
+  date: "2026-06-06",
+  name: "현충일"
+}, {
+  date: "2026-08-15",
+  name: "광복절"
+}, {
+  date: "2026-08-17",
+  name: "대체공휴일"
+}, {
+  date: "2026-09-24",
+  name: "추석 연휴"
+}, {
+  date: "2026-09-25",
+  name: "추석"
+}, {
+  date: "2026-09-26",
+  name: "추석 연휴"
+}, {
+  date: "2026-10-03",
+  name: "개천절"
+}, {
+  date: "2026-10-09",
+  name: "한글날"
+}, {
+  date: "2026-12-25",
+  name: "성탄절"
+}];
+const EMP_COLORS = [{
+  bg: "#E7EEF9",
+  text: "#2C5697",
+  dot: "#4A78B8"
+}, {
+  bg: "#EAF3EC",
+  text: "#357A5B",
+  dot: "#4C9E77"
+}, {
+  bg: "#F5EDE4",
+  text: "#9A6A2E",
+  dot: "#C1873F"
+}, {
+  bg: "#F2E8F1",
+  text: "#8A4A82",
+  dot: "#B166A6"
+}, {
+  bg: "#E9EEF3",
+  text: "#4A6480",
+  dot: "#6C93B5"
+}, {
+  bg: "#F6E9E9",
+  text: "#A24A45",
+  dot: "#C96E68"
+}];
+function pad(n) {
+  return String(n).padStart(2, "0");
+}
+function toKey(y, m, d) {
+  return `${y}-${pad(m + 1)}-${pad(d)}`;
+}
+function fmtHours(h) {
+  const days = h / HOURS_PER_DAY;
+  if (Number.isInteger(days)) return `${days}일`;
+  return `${days.toFixed(1)}일 (${h}시간)`;
+}
+function daysBetween(startKey, endKey) {
+  const s = new Date(startKey);
+  const e = new Date(endKey);
+  const out = [];
+  for (let d = new Date(s); d <= e; d.setDate(d.getDate() + 1)) {
+    out.push(toKey(d.getFullYear(), d.getMonth(), d.getDate()));
+  }
+  return out;
+}
+function hashCode(str) {
+  let h = 0;
+  for (let i = 0; i < str.length; i++) h = (h << 5) - h + str.charCodeAt(i) | 0;
+  return h;
+}
+function empColor(id) {
+  const idx = Math.abs(hashCode(id)) % EMP_COLORS.length;
+  return EMP_COLORS[idx];
+}
+function uid() {
+  return Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+}
+const DEFAULT_DATA = {
+  employees: [{
+    id: uid(),
+    name: "김민준",
+    totalDays: 15,
+    role: "employee"
+  }, {
+    id: uid(),
+    name: "이서연",
+    totalDays: 15,
+    role: "employee"
+  }, {
+    id: uid(),
+    name: "박도윤",
+    totalDays: 15,
+    role: "employee"
+  }],
+  leaveRequests: [],
+  companyLeaves: []
+};
+
+/* ---------------------------------------------------------
+   구글시트(Apps Script) 저장소 헬퍼
+--------------------------------------------------------- */
+async function loadData() {
+  try {
+    const res = await fetch(SCRIPT_URL, {
+      method: "GET"
+    });
+    const text = await res.text();
+    if (!text || !text.trim()) return null;
+    return JSON.parse(text);
+  } catch (e) {
+    console.error("불러오기 실패", e);
+    return "ERROR";
+  }
+}
+async function saveData(data) {
+  try {
+    // Content-Type을 직접 지정하지 않아야 CORS 사전요청(preflight)을 피할 수 있습니다.
+    await fetch(SCRIPT_URL, {
+      method: "POST",
+      body: JSON.stringify(data)
+    });
+    return true;
+  } catch (e) {
+    console.error("저장 실패", e);
+    return false;
+  }
+}
+
+/* ---------------------------------------------------------
+   메인 앱
+--------------------------------------------------------- */
+function LeaveApp() {
+  const [data, setData] = useState(null);
+  const [loadError, setLoadError] = useState(false);
+  const [currentUser, setCurrentUser] = useState(null);
+  const [view, setView] = useState("home");
+  const [toast, setToast] = useState(null);
+  useEffect(() => {
+    (async () => {
+      const loaded = await loadData();
+      if (loaded === "ERROR") {
+        setLoadError(true);
+        return;
+      }
+      if (loaded) setData(loaded);else {
+        setData(DEFAULT_DATA);
+        await saveData(DEFAULT_DATA);
+      }
+    })();
+  }, []);
+  const persist = useCallback(async next => {
+    setData(next);
+    await saveData(next);
+  }, []);
+  const showToast = useCallback(msg => {
+    setToast(msg);
+    setTimeout(() => setToast(null), 2500);
+  }, []);
+  if (loadError) {
+    return /*#__PURE__*/React.createElement("div", {
+      style: styles.loadingScreen
+    }, /*#__PURE__*/React.createElement("div", {
+      style: {
+        fontSize: 32
+      }
+    }, "⚠️"), /*#__PURE__*/React.createElement("div", {
+      style: {
+        marginTop: 10,
+        color: "#D4574B",
+        fontSize: 14,
+        fontWeight: 700
+      }
+    }, "데이터를 불러오지 못했습니다."), /*#__PURE__*/React.createElement("div", {
+      style: {
+        marginTop: 6,
+        color: "#8A93A3",
+        fontSize: 12,
+        textAlign: "center",
+        maxWidth: 280
+      }
+    }, "SCRIPT_URL 설정 또는 Apps Script 배포(액세스 권한: 모든 사용자)를 확인해주세요."));
+  }
+  if (!data) {
+    return /*#__PURE__*/React.createElement("div", {
+      style: styles.loadingScreen
+    }, /*#__PURE__*/React.createElement("div", {
+      style: {
+        fontSize: 28
+      }
+    }, "🔖"), /*#__PURE__*/React.createElement("div", {
+      style: {
+        marginTop: 10,
+        color: "#6B7280",
+        fontSize: 14
+      }
+    }, "불러오는 중…"));
+  }
+  if (!currentUser) {
+    return /*#__PURE__*/React.createElement(LoginScreen, {
+      employees: data.employees,
+      data: data,
+      persist: persist,
+      showToast: showToast,
+      onLogin: user => {
+        setCurrentUser(user);
+        setView(user.role === "admin" ? "admin" : "home");
+      }
+    });
+  }
+  return /*#__PURE__*/React.createElement("div", {
+    style: styles.appShell
+  }, /*#__PURE__*/React.createElement(TopBar, {
+    user: currentUser,
+    onSwitch: () => setCurrentUser(null),
+    view: view,
+    setView: setView
+  }), toast && /*#__PURE__*/React.createElement("div", {
+    style: styles.toast
+  }, toast), /*#__PURE__*/React.createElement("div", {
+    style: styles.body
+  }, view === "admin" && currentUser.role === "admin" ? /*#__PURE__*/React.createElement(AdminPanel, {
+    data: data,
+    persist: persist,
+    showToast: showToast
+  }) : /*#__PURE__*/React.createElement(EmployeeHome, {
+    data: data,
+    persist: persist,
+    currentUser: currentUser,
+    showToast: showToast
+  })));
+}
+
+/* ---------------------------------------------------------
+   로그인 (이름 선택 방식 - 공용 구글 계정 환경에 맞춤)
+--------------------------------------------------------- */
+function LoginScreen({
+  employees,
+  data,
+  persist,
+  showToast,
+  onLogin
+}) {
+  const [pwOpen, setPwOpen] = useState(false);
+  const [pw, setPw] = useState("");
+  const [pwError, setPwError] = useState(false);
+  const [addOpen, setAddOpen] = useState(false);
+  const [editingEmp, setEditingEmp] = useState(null);
+  async function handleAddEmployee(name, days) {
+    const next = {
+      ...data,
+      employees: [...data.employees, {
+        id: uid(),
+        name,
+        totalDays: days,
+        role: "employee"
+      }]
+    };
+    await persist(next);
+    showToast(`${name} 님이 추가되었습니다.`);
+    setAddOpen(false);
+  }
+  async function handleRenameEmployee(id, newName) {
+    const next = {
+      ...data,
+      employees: data.employees.map(e => e.id === id ? {
+        ...e,
+        name: newName
+      } : e)
+    };
+    await persist(next);
+    showToast("이름이 수정되었습니다.");
+    setEditingEmp(null);
+  }
+  return /*#__PURE__*/React.createElement("div", {
+    style: styles.loginWrap
+  }, /*#__PURE__*/React.createElement("div", {
+    style: styles.loginCard
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      alignItems: "center",
+      gap: 10,
+      marginBottom: 4
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    style: styles.stampBadgeLg
+  }, "🔖"), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontSize: 20,
+      fontWeight: 800,
+      color: "#1E2A3B",
+      letterSpacing: -0.3
+    }
+  }, "연차관리"), /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontSize: 12,
+      color: "#8A93A3"
+    }
+  }, "사내 연차 신청 · 확인 시스템"))), /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      alignItems: "center",
+      justifyContent: "space-between",
+      marginTop: 22
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontSize: 13,
+      fontWeight: 600,
+      color: "#6B7280"
+    }
+  }, "직원 선택"), /*#__PURE__*/React.createElement("button", {
+    style: styles.addEmpLinkBtn,
+    onClick: () => setAddOpen(true)
+  }, "+ 직원 추가")), /*#__PURE__*/React.createElement("div", {
+    style: styles.empGrid
+  }, employees.map(e => {
+    const c = empColor(e.id);
+    return /*#__PURE__*/React.createElement("div", {
+      key: e.id,
+      style: {
+        ...styles.empBtnRow,
+        borderColor: c.dot
+      }
+    }, /*#__PURE__*/React.createElement("button", {
+      onClick: () => onLogin({
+        id: e.id,
+        name: e.name,
+        role: "employee"
+      }),
+      style: styles.empBtnInner
+    }, /*#__PURE__*/React.createElement("span", {
+      style: {
+        ...styles.empDot,
+        background: c.dot
+      }
+    }), e.name), /*#__PURE__*/React.createElement("button", {
+      style: styles.empEditBtn,
+      onClick: () => setEditingEmp(e),
+      title: "이름 수정"
+    }, "✏️"));
+  })), /*#__PURE__*/React.createElement("div", {
+    style: styles.divider
+  }), !pwOpen ? /*#__PURE__*/React.createElement("button", {
+    style: styles.adminBtn,
+    onClick: () => setPwOpen(true)
+  }, "🛡️ 관리자로 로그인") : /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      flexDirection: "column",
+      gap: 8
+    }
+  }, /*#__PURE__*/React.createElement("input", {
+    autoFocus: true,
+    type: "password",
+    value: pw,
+    maxLength: 4,
+    placeholder: "비밀번호 4자리",
+    onChange: e => {
+      setPw(e.target.value);
+      setPwError(false);
+    },
+    onKeyDown: e => {
+      if (e.key === "Enter") {
+        if (pw === "0716") onLogin({
+          id: "admin",
+          name: "관리자",
+          role: "admin"
+        });else setPwError(true);
+      }
+    },
+    style: {
+      ...styles.pwInput,
+      borderColor: pwError ? "#D4574B" : "#D8DEE7"
+    }
+  }), pwError && /*#__PURE__*/React.createElement("div", {
+    style: {
+      color: "#D4574B",
+      fontSize: 12
+    }
+  }, "비밀번호가 올바르지 않습니다."), /*#__PURE__*/React.createElement("button", {
+    style: styles.adminSubmit,
+    onClick: () => {
+      if (pw === "0716") onLogin({
+        id: "admin",
+        name: "관리자",
+        role: "admin"
+      });else setPwError(true);
+    }
+  }, "로그인"))), addOpen && /*#__PURE__*/React.createElement(NewEmployeeModal, {
+    onClose: () => setAddOpen(false),
+    onSubmit: handleAddEmployee
+  }), editingEmp && /*#__PURE__*/React.createElement(RenameEmployeeModal, {
+    employee: editingEmp,
+    onClose: () => setEditingEmp(null),
+    onSubmit: name => handleRenameEmployee(editingEmp.id, name)
+  }));
+}
+function RenameEmployeeModal({
+  employee,
+  onClose,
+  onSubmit
+}) {
+  const [name, setName] = useState(employee.name);
+  return /*#__PURE__*/React.createElement("div", {
+    style: styles.modalOverlay,
+    onClick: onClose
+  }, /*#__PURE__*/React.createElement("div", {
+    style: styles.modalCard,
+    onClick: e => e.stopPropagation()
+  }, /*#__PURE__*/React.createElement("div", {
+    style: styles.modalHead
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontWeight: 800,
+      fontSize: 16,
+      color: "#1E2A3B"
+    }
+  }, "이름 수정"), /*#__PURE__*/React.createElement("button", {
+    style: styles.iconBtnGhost,
+    onClick: onClose
+  }, "✕")), /*#__PURE__*/React.createElement("div", {
+    style: styles.fieldLabel
+  }, "이름"), /*#__PURE__*/React.createElement("input", {
+    autoFocus: true,
+    value: name,
+    onChange: e => setName(e.target.value),
+    style: styles.textInput,
+    onKeyDown: e => {
+      if (e.key === "Enter" && name.trim()) onSubmit(name.trim());
+    }
+  }), /*#__PURE__*/React.createElement("button", {
+    style: styles.submitBtn,
+    onClick: () => {
+      if (name.trim()) onSubmit(name.trim());
+    }
+  }, "✔ 저장")));
+}
+
+/* ---------------------------------------------------------
+   상단 바
+--------------------------------------------------------- */
+function TopBar({
+  user,
+  onSwitch,
+  view,
+  setView
+}) {
+  return /*#__PURE__*/React.createElement("div", {
+    style: styles.topBar
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      alignItems: "center",
+      gap: 8
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    style: styles.stampBadgeSm
+  }, "🔖"), /*#__PURE__*/React.createElement("span", {
+    style: {
+      fontWeight: 800,
+      fontSize: 15,
+      color: "#1E2A3B"
+    }
+  }, "연차관리")), /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      alignItems: "center",
+      gap: 6
+    }
+  }, user.role === "admin" && /*#__PURE__*/React.createElement("div", {
+    style: styles.segWrap
+  }, /*#__PURE__*/React.createElement("button", {
+    onClick: () => setView("home"),
+    style: {
+      ...styles.segBtn,
+      ...(view === "home" ? styles.segBtnActive : {})
+    }
+  }, "캘린더"), /*#__PURE__*/React.createElement("button", {
+    onClick: () => setView("admin"),
+    style: {
+      ...styles.segBtn,
+      ...(view === "admin" ? styles.segBtnActive : {})
+    }
+  }, "관리자")), /*#__PURE__*/React.createElement("div", {
+    style: styles.userChip
+  }, user.name), /*#__PURE__*/React.createElement("button", {
+    style: styles.logoutBtn,
+    onClick: onSwitch,
+    title: "로그아웃"
+  }, "↩")));
+}
+
+/* ---------------------------------------------------------
+   직원 홈
+--------------------------------------------------------- */
+function EmployeeHome({
+  data,
+  persist,
+  currentUser,
+  showToast
+}) {
+  const [modalOpen, setModalOpen] = useState(false);
+  const emp = data.employees.find(e => e.id === currentUser.id) || currentUser;
+  const usedHours = useMemo(() => {
+    const own = data.leaveRequests.filter(r => r.employeeId === emp.id).reduce((sum, r) => sum + r.totalHours, 0);
+    const company = data.companyLeaves.length * HOURS_PER_DAY;
+    return own + company;
+  }, [data, emp.id]);
+  const totalHours = (emp.totalDays || 0) * HOURS_PER_DAY;
+  const remainHours = Math.max(totalHours - usedHours, 0);
+  const myRequests = data.leaveRequests.filter(r => r.employeeId === emp.id).sort((a, b) => b.startDate.localeCompare(a.startDate));
+  async function addRequest(req) {
+    await persist({
+      ...data,
+      leaveRequests: [...data.leaveRequests, req]
+    });
+    showToast("연차가 등록되었습니다.");
+  }
+  async function deleteRequest(id) {
+    await persist({
+      ...data,
+      leaveRequests: data.leaveRequests.filter(r => r.id !== id)
+    });
+    showToast("연차가 삭제되었습니다.");
+  }
+  return /*#__PURE__*/React.createElement("div", {
+    style: styles.page
+  }, /*#__PURE__*/React.createElement("div", {
+    style: styles.statRow
+  }, /*#__PURE__*/React.createElement(StatCard, {
+    label: "총 연차",
+    value: `${emp.totalDays || 0}일`,
+    sub: `${totalHours}시간`
+  }), /*#__PURE__*/React.createElement(StatCard, {
+    label: "사용",
+    value: fmtHours(usedHours),
+    sub: "누적 사용량",
+    accent: "#C1873F"
+  }), /*#__PURE__*/React.createElement(StatCard, {
+    label: "잔여",
+    value: fmtHours(remainHours),
+    sub: "남은 연차",
+    accent: "#4C9E77"
+  })), /*#__PURE__*/React.createElement("div", {
+    style: styles.sectionHeadRow
+  }, /*#__PURE__*/React.createElement("div", {
+    style: styles.sectionTitle
+  }, "팀 캘린더"), /*#__PURE__*/React.createElement("button", {
+    style: styles.primaryBtn,
+    onClick: () => setModalOpen(true)
+  }, "＋ 연차 신청")), /*#__PURE__*/React.createElement(TeamCalendar, {
+    data: data,
+    highlightEmpId: emp.id
+  }), /*#__PURE__*/React.createElement("div", {
+    style: styles.sectionHeadRow
+  }, /*#__PURE__*/React.createElement("div", {
+    style: styles.sectionTitle
+  }, "내 연차 내역")), /*#__PURE__*/React.createElement(MyRequestList, {
+    requests: myRequests,
+    onDelete: deleteRequest
+  }), modalOpen && /*#__PURE__*/React.createElement(RequestModal, {
+    onClose: () => setModalOpen(false),
+    onSubmit: async req => {
+      await addRequest(req);
+      setModalOpen(false);
+    },
+    employeeId: emp.id
+  }));
+}
+function StatCard({
+  label,
+  value,
+  sub,
+  accent = "#2C5697"
+}) {
+  return /*#__PURE__*/React.createElement("div", {
+    style: styles.statCard
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontSize: 12,
+      color: "#8A93A3",
+      fontWeight: 600
+    }
+  }, label), /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontSize: 22,
+      fontWeight: 800,
+      color: "#1E2A3B",
+      marginTop: 4,
+      fontVariantNumeric: "tabular-nums"
+    }
+  }, value), /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontSize: 11,
+      color: accent,
+      marginTop: 2,
+      fontWeight: 600
+    }
+  }, sub));
+}
+function MyRequestList({
+  requests,
+  onDelete
+}) {
+  if (requests.length === 0) return /*#__PURE__*/React.createElement("div", {
+    style: styles.emptyBox
+  }, "등록된 연차 내역이 없습니다.");
+  return /*#__PURE__*/React.createElement("div", {
+    style: styles.listWrap
+  }, requests.map(r => {
+    const type = LEAVE_TYPES[r.type];
+    return /*#__PURE__*/React.createElement("div", {
+      key: r.id,
+      style: styles.listRow
+    }, /*#__PURE__*/React.createElement("div", {
+      style: styles.listIconWrap
+    }, type.icon), /*#__PURE__*/React.createElement("div", {
+      style: {
+        flex: 1
+      }
+    }, /*#__PURE__*/React.createElement("div", {
+      style: {
+        fontSize: 13,
+        fontWeight: 700,
+        color: "#1E2A3B"
+      }
+    }, r.startDate === r.endDate ? r.startDate : `${r.startDate} ~ ${r.endDate}`), /*#__PURE__*/React.createElement("div", {
+      style: {
+        fontSize: 12,
+        color: "#8A93A3",
+        marginTop: 1
+      }
+    }, type.label, " · ", r.totalHours, "시간", r.memo ? ` · ${r.memo}` : "")), /*#__PURE__*/React.createElement("button", {
+      style: styles.iconBtnGhost,
+      onClick: () => onDelete(r.id),
+      title: "삭제"
+    }, "🗑"));
+  }));
+}
+
+/* ---------------------------------------------------------
+   연차 신청 모달
+--------------------------------------------------------- */
+function RequestModal({
+  onClose,
+  onSubmit,
+  employeeId
+}) {
+  const today = new Date();
+  const todayKey = toKey(today.getFullYear(), today.getMonth(), today.getDate());
+  const [type, setType] = useState("full");
+  const [startDate, setStartDate] = useState(todayKey);
+  const [endDate, setEndDate] = useState(todayKey);
+  const [memo, setMemo] = useState("");
+  const isMultiDay = type === "full";
+  const perDayHours = LEAVE_TYPES[type].hours;
+  const numDays = isMultiDay ? daysBetween(startDate, endDate || startDate).length : 1;
+  const totalHours = isMultiDay ? numDays * perDayHours : perDayHours;
+  function handleSubmit() {
+    if (!startDate) return;
+    const eDate = isMultiDay ? endDate || startDate : startDate;
+    onSubmit({
+      id: uid(),
+      employeeId,
+      type,
+      startDate,
+      endDate: eDate,
+      totalHours,
+      memo: memo.trim(),
+      createdAt: Date.now()
+    });
+  }
+  return /*#__PURE__*/React.createElement("div", {
+    style: styles.modalOverlay,
+    onClick: onClose
+  }, /*#__PURE__*/React.createElement("div", {
+    style: styles.modalCard,
+    onClick: e => e.stopPropagation()
+  }, /*#__PURE__*/React.createElement("div", {
+    style: styles.modalHead
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontWeight: 800,
+      fontSize: 16,
+      color: "#1E2A3B"
+    }
+  }, "연차 신청"), /*#__PURE__*/React.createElement("button", {
+    style: styles.iconBtnGhost,
+    onClick: onClose
+  }, "✕")), /*#__PURE__*/React.createElement("div", {
+    style: styles.fieldLabel
+  }, "연차 유형"), /*#__PURE__*/React.createElement("div", {
+    style: styles.typeGrid
+  }, Object.entries(LEAVE_TYPES).map(([key, t]) => {
+    const active = type === key;
+    return /*#__PURE__*/React.createElement("button", {
+      key: key,
+      onClick: () => {
+        setType(key);
+        if (key !== "full") setEndDate(startDate);
+      },
+      style: {
+        ...styles.typeBtn,
+        ...(active ? styles.typeBtnActive : {})
+      }
+    }, /*#__PURE__*/React.createElement("span", {
+      style: {
+        fontSize: 16
+      }
+    }, t.icon), /*#__PURE__*/React.createElement("span", {
+      style: {
+        fontSize: 12,
+        fontWeight: 700
+      }
+    }, t.label), /*#__PURE__*/React.createElement("span", {
+      style: {
+        fontSize: 10,
+        color: active ? "#EAF1FB" : "#8A93A3"
+      }
+    }, t.hours, "시간"));
+  })), /*#__PURE__*/React.createElement("div", {
+    style: styles.fieldLabel
+  }, isMultiDay ? "시작일" : "날짜"), /*#__PURE__*/React.createElement("input", {
+    type: "date",
+    value: startDate,
+    onChange: e => {
+      setStartDate(e.target.value);
+      if (!isMultiDay) setEndDate(e.target.value);
+    },
+    style: styles.dateInput
+  }), isMultiDay && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
+    style: styles.fieldLabel
+  }, "종료일"), /*#__PURE__*/React.createElement("input", {
+    type: "date",
+    value: endDate,
+    min: startDate,
+    onChange: e => setEndDate(e.target.value),
+    style: styles.dateInput
+  })), /*#__PURE__*/React.createElement("div", {
+    style: styles.fieldLabel
+  }, "메모 (선택)"), /*#__PURE__*/React.createElement("input", {
+    type: "text",
+    value: memo,
+    onChange: e => setMemo(e.target.value),
+    placeholder: "예: 가족여행",
+    style: styles.textInput
+  }), /*#__PURE__*/React.createElement("div", {
+    style: styles.summaryBox
+  }, "총 ", /*#__PURE__*/React.createElement("b", null, numDays), "일 · ", /*#__PURE__*/React.createElement("b", null, totalHours), "시간 사용"), /*#__PURE__*/React.createElement("button", {
+    style: styles.submitBtn,
+    onClick: handleSubmit
+  }, "✔ 신청 완료")));
+}
+
+/* ---------------------------------------------------------
+   팀 캘린더
+--------------------------------------------------------- */
+function TeamCalendar({
+  data,
+  highlightEmpId,
+  adminMode,
+  onDateClick
+}) {
+  const [cursor, setCursor] = useState(() => {
+    const d = new Date();
+    return {
+      y: d.getFullYear(),
+      m: d.getMonth()
+    };
+  });
+  const holidayMap = useMemo(() => {
+    const map = {};
+    HOLIDAYS_2026.forEach(h => map[h.date] = h.name);
+    return map;
+  }, []);
+  const companyLeaveMap = useMemo(() => {
+    const map = {};
+    data.companyLeaves.forEach(c => {
+      map[c.date] = map[c.date] ? [...map[c.date], c] : [c];
+    });
+    return map;
+  }, [data.companyLeaves]);
+  const empLeaveMap = useMemo(() => {
+    const map = {};
+    data.leaveRequests.forEach(r => {
+      const emp = data.employees.find(e => e.id === r.employeeId);
+      if (!emp) return;
+      daysBetween(r.startDate, r.endDate).forEach(dk => {
+        if (!map[dk]) map[dk] = [];
+        map[dk].push({
+          emp,
+          req: r
+        });
+      });
+    });
+    return map;
+  }, [data.leaveRequests, data.employees]);
+  const firstDay = new Date(cursor.y, cursor.m, 1);
+  const startWeekday = firstDay.getDay();
+  const daysInMonth = new Date(cursor.y, cursor.m + 1, 0).getDate();
+  const cells = [];
+  for (let i = 0; i < startWeekday; i++) cells.push(null);
+  for (let d = 1; d <= daysInMonth; d++) cells.push(d);
+  function shift(delta) {
+    let m = cursor.m + delta,
+      y = cursor.y;
+    if (m < 0) {
+      m = 11;
+      y -= 1;
+    }
+    if (m > 11) {
+      m = 0;
+      y += 1;
+    }
+    setCursor({
+      y,
+      m
+    });
+  }
+  const weekdayLabels = ["일", "월", "화", "수", "목", "금", "토"];
+  return /*#__PURE__*/React.createElement("div", {
+    style: styles.calCard
+  }, /*#__PURE__*/React.createElement("div", {
+    style: styles.calHead
+  }, /*#__PURE__*/React.createElement("button", {
+    style: styles.calNavBtn,
+    onClick: () => shift(-1)
+  }, "◀"), /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontWeight: 800,
+      fontSize: 15,
+      color: "#1E2A3B",
+      fontVariantNumeric: "tabular-nums"
+    }
+  }, cursor.y, "년 ", cursor.m + 1, "월"), /*#__PURE__*/React.createElement("button", {
+    style: styles.calNavBtn,
+    onClick: () => shift(1)
+  }, "▶")), /*#__PURE__*/React.createElement("div", {
+    style: styles.calWeekRow
+  }, weekdayLabels.map((w, i) => /*#__PURE__*/React.createElement("div", {
+    key: w,
+    style: {
+      ...styles.calWeekLabel,
+      color: i === 0 ? "#D4574B" : i === 6 ? "#4A6480" : "#8A93A3"
+    }
+  }, w))), /*#__PURE__*/React.createElement("div", {
+    style: styles.calGrid
+  }, cells.map((d, i) => {
+    if (d === null) return /*#__PURE__*/React.createElement("div", {
+      key: i,
+      style: styles.calCellEmpty
+    });
+    const dateKey = toKey(cursor.y, cursor.m, d);
+    const holidayName = holidayMap[dateKey];
+    const companyLv = companyLeaveMap[dateKey];
+    const empLeaves = empLeaveMap[dateKey] || [];
+    const weekday = new Date(cursor.y, cursor.m, d).getDay();
+    const isClickable = adminMode && !!onDateClick;
+    return /*#__PURE__*/React.createElement("div", {
+      key: i,
+      onClick: () => isClickable && onDateClick(dateKey),
+      style: {
+        ...styles.calCell,
+        cursor: isClickable ? "pointer" : "default",
+        background: companyLv ? "#FBF3E2" : "#fff"
+      }
+    }, /*#__PURE__*/React.createElement("div", {
+      style: {
+        fontSize: 12,
+        fontWeight: 700,
+        fontVariantNumeric: "tabular-nums",
+        color: holidayName ? "#D4574B" : weekday === 0 ? "#D4574B" : weekday === 6 ? "#4A6480" : "#1E2A3B"
+      }
+    }, d), holidayName && /*#__PURE__*/React.createElement("div", {
+      style: styles.holidayLabel
+    }, holidayName), companyLv && companyLv.map(c => /*#__PURE__*/React.createElement("div", {
+      key: c.id,
+      style: styles.companyLeaveBadge
+    }, "🔖 ", c.title || "공동연차")), /*#__PURE__*/React.createElement("div", {
+      style: styles.calChipsWrap
+    }, empLeaves.slice(0, 3).map(({
+      emp,
+      req
+    }, idx) => {
+      const c = empColor(emp.id);
+      const isMine = emp.id === highlightEmpId;
+      return /*#__PURE__*/React.createElement("div", {
+        key: req.id + idx,
+        title: `${emp.name} · ${LEAVE_TYPES[req.type].label}`,
+        style: {
+          ...styles.empChip,
+          background: c.bg,
+          color: c.text,
+          border: isMine ? `1.5px solid ${c.dot}` : "1px solid transparent"
+        }
+      }, emp.name.slice(-2), "·", LEAVE_TYPES[req.type].short);
+    }), empLeaves.length > 3 && /*#__PURE__*/React.createElement("div", {
+      style: styles.moreChip
+    }, "+", empLeaves.length - 3)));
+  })), /*#__PURE__*/React.createElement("div", {
+    style: styles.legendRow
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      alignItems: "center",
+      gap: 5,
+      fontSize: 11,
+      color: "#6B7280"
+    }
+  }, /*#__PURE__*/React.createElement("span", {
+    style: {
+      color: "#D4574B",
+      fontWeight: 800
+    }
+  }, "15"), " 공휴일"), /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      alignItems: "center",
+      gap: 5,
+      fontSize: 11,
+      color: "#6B7280"
+    }
+  }, /*#__PURE__*/React.createElement("span", {
+    style: {
+      ...styles.legendStamp,
+      background: "#C89B3C"
+    }
+  }, "🔖"), " 공동연차 (관리자 지정)"), /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      alignItems: "center",
+      gap: 5,
+      fontSize: 11,
+      color: "#6B7280"
+    }
+  }, /*#__PURE__*/React.createElement("span", {
+    style: {
+      width: 10,
+      height: 10,
+      borderRadius: 3,
+      background: "#4A78B8",
+      display: "inline-block"
+    }
+  }), " 직원 개인 연차")));
+}
+
+/* ---------------------------------------------------------
+   관리자 패널
+--------------------------------------------------------- */
+function AdminPanel({
+  data,
+  persist,
+  showToast
+}) {
+  const [tab, setTab] = useState("calendar");
+  const [companyModal, setCompanyModal] = useState(null);
+  const [newEmpOpen, setNewEmpOpen] = useState(false);
+  async function addCompanyLeave(dateKey, title) {
+    await persist({
+      ...data,
+      companyLeaves: [...data.companyLeaves, {
+        id: uid(),
+        date: dateKey,
+        title: title || "공동연차"
+      }]
+    });
+    showToast("공동연차가 지정되었습니다. 전체 직원 연차에서 자동 차감됩니다.");
+  }
+  async function removeCompanyLeave(id) {
+    await persist({
+      ...data,
+      companyLeaves: data.companyLeaves.filter(c => c.id !== id)
+    });
+    showToast("공동연차가 삭제되었습니다.");
+  }
+  async function addEmployee(name, totalDays) {
+    await persist({
+      ...data,
+      employees: [...data.employees, {
+        id: uid(),
+        name,
+        totalDays,
+        role: "employee"
+      }]
+    });
+    showToast(`${name} 님이 추가되었습니다.`);
+  }
+  async function updateEmployeeDays(id, totalDays) {
+    await persist({
+      ...data,
+      employees: data.employees.map(e => e.id === id ? {
+        ...e,
+        totalDays
+      } : e)
+    });
+  }
+  async function removeEmployee(id) {
+    await persist({
+      ...data,
+      employees: data.employees.filter(e => e.id !== id),
+      leaveRequests: data.leaveRequests.filter(r => r.employeeId !== id)
+    });
+    showToast("직원이 삭제되었습니다.");
+  }
+  return /*#__PURE__*/React.createElement("div", {
+    style: styles.page
+  }, /*#__PURE__*/React.createElement("div", {
+    style: styles.segWrapWide
+  }, /*#__PURE__*/React.createElement("button", {
+    style: {
+      ...styles.segBtnWide,
+      ...(tab === "calendar" ? styles.segBtnActive : {})
+    },
+    onClick: () => setTab("calendar")
+  }, "📅 공동연차 지정"), /*#__PURE__*/React.createElement("button", {
+    style: {
+      ...styles.segBtnWide,
+      ...(tab === "employees" ? styles.segBtnActive : {})
+    },
+    onClick: () => setTab("employees")
+  }, "👥 직원 관리")), tab === "calendar" && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
+    style: styles.hintBox
+  }, "날짜를 클릭하면 ", /*#__PURE__*/React.createElement("b", null, "공동연차"), "를 지정할 수 있습니다. 지정 시 전체 직원의 연차에서 자동으로 8시간(1일)이 차감되고, 직원 캘린더에 도장 표시로 나타납니다."), /*#__PURE__*/React.createElement(TeamCalendar, {
+    data: data,
+    adminMode: true,
+    onDateClick: dateKey => setCompanyModal(dateKey)
+  }), /*#__PURE__*/React.createElement("div", {
+    style: styles.sectionHeadRow
+  }, /*#__PURE__*/React.createElement("div", {
+    style: styles.sectionTitle
+  }, "지정된 공동연차")), data.companyLeaves.length === 0 ? /*#__PURE__*/React.createElement("div", {
+    style: styles.emptyBox
+  }, "지정된 공동연차가 없습니다.") : /*#__PURE__*/React.createElement("div", {
+    style: styles.listWrap
+  }, data.companyLeaves.slice().sort((a, b) => a.date.localeCompare(b.date)).map(c => /*#__PURE__*/React.createElement("div", {
+    key: c.id,
+    style: styles.listRow
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      ...styles.listIconWrap,
+      background: "#FBF3E2"
+    }
+  }, "🔖"), /*#__PURE__*/React.createElement("div", {
+    style: {
+      flex: 1
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontSize: 13,
+      fontWeight: 700,
+      color: "#1E2A3B"
+    }
+  }, c.date), /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontSize: 12,
+      color: "#8A93A3"
+    }
+  }, c.title)), /*#__PURE__*/React.createElement("button", {
+    style: styles.iconBtnGhost,
+    onClick: () => removeCompanyLeave(c.id)
+  }, "🗑"))))), tab === "employees" && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
+    style: styles.sectionHeadRow
+  }, /*#__PURE__*/React.createElement("div", {
+    style: styles.sectionTitle
+  }, "직원 목록"), /*#__PURE__*/React.createElement("button", {
+    style: styles.primaryBtn,
+    onClick: () => setNewEmpOpen(true)
+  }, "👤＋ 직원 추가")), /*#__PURE__*/React.createElement("div", {
+    style: styles.listWrap
+  }, data.employees.map(e => /*#__PURE__*/React.createElement(EmployeeRow, {
+    key: e.id,
+    emp: e,
+    onUpdateDays: days => updateEmployeeDays(e.id, days),
+    onRemove: () => removeEmployee(e.id)
+  })))), companyModal && /*#__PURE__*/React.createElement(CompanyLeaveModal, {
+    dateKey: companyModal,
+    onClose: () => setCompanyModal(null),
+    onSubmit: title => {
+      addCompanyLeave(companyModal, title);
+      setCompanyModal(null);
+    }
+  }), newEmpOpen && /*#__PURE__*/React.createElement(NewEmployeeModal, {
+    onClose: () => setNewEmpOpen(false),
+    onSubmit: (name, days) => {
+      addEmployee(name, days);
+      setNewEmpOpen(false);
+    }
+  }));
+}
+function EmployeeRow({
+  emp,
+  onUpdateDays,
+  onRemove
+}) {
+  const [days, setDays] = useState(emp.totalDays);
+  const c = empColor(emp.id);
+  return /*#__PURE__*/React.createElement("div", {
+    style: styles.listRow
+  }, /*#__PURE__*/React.createElement("span", {
+    style: {
+      ...styles.empDot,
+      background: c.dot
+    }
+  }), /*#__PURE__*/React.createElement("div", {
+    style: {
+      flex: 1,
+      fontSize: 13,
+      fontWeight: 700,
+      color: "#1E2A3B"
+    }
+  }, emp.name), /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      alignItems: "center",
+      gap: 4
+    }
+  }, /*#__PURE__*/React.createElement("input", {
+    type: "number",
+    min: 0,
+    value: days,
+    onChange: e => setDays(Number(e.target.value)),
+    onBlur: () => onUpdateDays(days),
+    style: styles.smallNumInput
+  }), /*#__PURE__*/React.createElement("span", {
+    style: {
+      fontSize: 12,
+      color: "#8A93A3"
+    }
+  }, "일 (", days * HOURS_PER_DAY, "시간)")), /*#__PURE__*/React.createElement("button", {
+    style: styles.iconBtnGhost,
+    onClick: onRemove
+  }, "🗑"));
+}
+function CompanyLeaveModal({
+  dateKey,
+  onClose,
+  onSubmit
+}) {
+  const [title, setTitle] = useState("창립기념일");
+  return /*#__PURE__*/React.createElement("div", {
+    style: styles.modalOverlay,
+    onClick: onClose
+  }, /*#__PURE__*/React.createElement("div", {
+    style: styles.modalCard,
+    onClick: e => e.stopPropagation()
+  }, /*#__PURE__*/React.createElement("div", {
+    style: styles.modalHead
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontWeight: 800,
+      fontSize: 16,
+      color: "#1E2A3B"
+    }
+  }, "공동연차 지정"), /*#__PURE__*/React.createElement("button", {
+    style: styles.iconBtnGhost,
+    onClick: onClose
+  }, "✕")), /*#__PURE__*/React.createElement("div", {
+    style: styles.fieldLabel
+  }, "날짜"), /*#__PURE__*/React.createElement("div", {
+    style: styles.readonlyDate
+  }, dateKey), /*#__PURE__*/React.createElement("div", {
+    style: styles.fieldLabel
+  }, "사유"), /*#__PURE__*/React.createElement("input", {
+    value: title,
+    onChange: e => setTitle(e.target.value),
+    style: styles.textInput
+  }), /*#__PURE__*/React.createElement("div", {
+    style: styles.summaryBox
+  }, "전체 직원 연차에서 ", /*#__PURE__*/React.createElement("b", null, "8시간(1일)"), "이 자동 차감됩니다."), /*#__PURE__*/React.createElement("button", {
+    style: styles.submitBtn,
+    onClick: () => onSubmit(title)
+  }, "🔖 공동연차로 지정")));
+}
+function NewEmployeeModal({
+  onClose,
+  onSubmit
+}) {
+  const [name, setName] = useState("");
+  const [days, setDays] = useState(15);
+  return /*#__PURE__*/React.createElement("div", {
+    style: styles.modalOverlay,
+    onClick: onClose
+  }, /*#__PURE__*/React.createElement("div", {
+    style: styles.modalCard,
+    onClick: e => e.stopPropagation()
+  }, /*#__PURE__*/React.createElement("div", {
+    style: styles.modalHead
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontWeight: 800,
+      fontSize: 16,
+      color: "#1E2A3B"
+    }
+  }, "직원 추가"), /*#__PURE__*/React.createElement("button", {
+    style: styles.iconBtnGhost,
+    onClick: onClose
+  }, "✕")), /*#__PURE__*/React.createElement("div", {
+    style: styles.fieldLabel
+  }, "이름"), /*#__PURE__*/React.createElement("input", {
+    value: name,
+    onChange: e => setName(e.target.value),
+    placeholder: "이름 입력",
+    style: styles.textInput
+  }), /*#__PURE__*/React.createElement("div", {
+    style: styles.fieldLabel
+  }, "연차 일수"), /*#__PURE__*/React.createElement("input", {
+    type: "number",
+    min: 0,
+    value: days,
+    onChange: e => setDays(Number(e.target.value)),
+    style: styles.textInput
+  }), /*#__PURE__*/React.createElement("div", {
+    style: styles.summaryBox
+  }, "총 ", /*#__PURE__*/React.createElement("b", null, days * HOURS_PER_DAY), "시간 부여"), /*#__PURE__*/React.createElement("button", {
+    style: styles.submitBtn,
+    onClick: () => {
+      if (name.trim()) onSubmit(name.trim(), days);
+    }
+  }, "✔ 추가")));
+}
+
+/* ---------------------------------------------------------
+   스타일
+--------------------------------------------------------- */
+const styles = {
+  loadingScreen: {
+    height: "100vh",
+    display: "flex",
+    flexDirection: "column",
+    alignItems: "center",
+    justifyContent: "center",
+    background: "#F6F7FA"
+  },
+  appShell: {
+    minHeight: "100vh",
+    background: "#F6F7FA"
+  },
+  loginWrap: {
+    minHeight: "100vh",
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center",
+    background: "linear-gradient(160deg, #EEF1F6 0%, #F6F7FA 60%)",
+    padding: 20
+  },
+  loginCard: {
+    width: "100%",
+    maxWidth: 380,
+    background: "#fff",
+    borderRadius: 20,
+    padding: 28,
+    boxShadow: "0 10px 40px rgba(30,42,59,0.08)",
+    border: "1px solid #EDEFF3"
+  },
+  stampBadgeLg: {
+    width: 40,
+    height: 40,
+    borderRadius: "50%",
+    background: "#C1873F",
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center",
+    fontSize: 18
+  },
+  stampBadgeSm: {
+    width: 26,
+    height: 26,
+    borderRadius: "50%",
+    background: "#C1873F",
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center",
+    fontSize: 13
+  },
+  empGrid: {
+    display: "grid",
+    gridTemplateColumns: "1fr 1fr",
+    gap: 8,
+    marginTop: 10
+  },
+  empBtnRow: {
+    display: "flex",
+    alignItems: "center",
+    borderRadius: 12,
+    border: "1.5px solid #E4E7EC",
+    background: "#fff",
+    overflow: "hidden"
+  },
+  empBtnInner: {
+    flex: 1,
+    display: "flex",
+    alignItems: "center",
+    gap: 8,
+    padding: "10px 10px",
+    border: "none",
+    background: "transparent",
+    fontSize: 13,
+    fontWeight: 700,
+    color: "#1E2A3B",
+    cursor: "pointer",
+    textAlign: "left"
+  },
+  empEditBtn: {
+    width: 30,
+    alignSelf: "stretch",
+    border: "none",
+    borderLeft: "1px solid #EEF0F3",
+    background: "#FAFBFC",
+    color: "#8A93A3",
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center",
+    cursor: "pointer"
+  },
+  addEmpLinkBtn: {
+    display: "flex",
+    alignItems: "center",
+    gap: 4,
+    border: "none",
+    background: "transparent",
+    color: "#4A78B8",
+    fontSize: 12,
+    fontWeight: 700,
+    cursor: "pointer",
+    padding: "2px 4px"
+  },
+  empDot: {
+    width: 8,
+    height: 8,
+    borderRadius: "50%",
+    display: "inline-block",
+    flexShrink: 0
+  },
+  divider: {
+    height: 1,
+    background: "#EDEFF3",
+    margin: "20px 0 16px"
+  },
+  adminBtn: {
+    width: "100%",
+    padding: "11px 0",
+    borderRadius: 12,
+    border: "1.5px dashed #D8DEE7",
+    background: "#FAFBFC",
+    color: "#4A6480",
+    fontWeight: 700,
+    fontSize: 13,
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+    cursor: "pointer"
+  },
+  pwInput: {
+    padding: "11px 12px",
+    borderRadius: 12,
+    border: "1.5px solid #D8DEE7",
+    fontSize: 15,
+    letterSpacing: 4,
+    textAlign: "center",
+    outline: "none"
+  },
+  adminSubmit: {
+    padding: "11px 0",
+    borderRadius: 12,
+    border: "none",
+    background: "#1E2A3B",
+    color: "#fff",
+    fontWeight: 700,
+    fontSize: 13,
+    cursor: "pointer"
+  },
+  topBar: {
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "space-between",
+    padding: "12px 16px",
+    background: "#fff",
+    borderBottom: "1px solid #EDEFF3",
+    position: "sticky",
+    top: 0,
+    zIndex: 10
+  },
+  segWrap: {
+    display: "flex",
+    background: "#F1F3F6",
+    borderRadius: 10,
+    padding: 2
+  },
+  segWrapWide: {
+    display: "flex",
+    background: "#F1F3F6",
+    borderRadius: 12,
+    padding: 3,
+    marginBottom: 16
+  },
+  segBtn: {
+    padding: "5px 10px",
+    borderRadius: 8,
+    border: "none",
+    background: "transparent",
+    fontSize: 12,
+    fontWeight: 700,
+    color: "#8A93A3",
+    cursor: "pointer"
+  },
+  segBtnWide: {
+    flex: 1,
+    padding: "9px 0",
+    borderRadius: 9,
+    border: "none",
+    background: "transparent",
+    fontSize: 13,
+    fontWeight: 700,
+    color: "#8A93A3",
+    cursor: "pointer",
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center"
+  },
+  segBtnActive: {
+    background: "#fff",
+    color: "#1E2A3B",
+    boxShadow: "0 1px 3px rgba(0,0,0,0.08)"
+  },
+  userChip: {
+    fontSize: 12,
+    fontWeight: 700,
+    color: "#1E2A3B",
+    background: "#F1F3F6",
+    padding: "6px 10px",
+    borderRadius: 8
+  },
+  logoutBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: 8,
+    border: "none",
+    background: "#F1F3F6",
+    color: "#6B7280",
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center",
+    cursor: "pointer"
+  },
+  body: {
+    maxWidth: 720,
+    margin: "0 auto",
+    padding: "16px 14px 60px"
+  },
+  page: {
+    display: "flex",
+    flexDirection: "column",
+    gap: 4
+  },
+  toast: {
+    position: "fixed",
+    top: 60,
+    left: "50%",
+    transform: "translateX(-50%)",
+    background: "#1E2A3B",
+    color: "#fff",
+    padding: "9px 16px",
+    borderRadius: 10,
+    fontSize: 13,
+    fontWeight: 600,
+    zIndex: 100,
+    boxShadow: "0 4px 14px rgba(0,0,0,0.2)"
+  },
+  statRow: {
+    display: "grid",
+    gridTemplateColumns: "1fr 1fr 1fr",
+    gap: 8,
+    marginBottom: 18
+  },
+  statCard: {
+    background: "#fff",
+    borderRadius: 14,
+    padding: "14px 12px",
+    border: "1px solid #EDEFF3"
+  },
+  sectionHeadRow: {
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "space-between",
+    margin: "18px 0 10px"
+  },
+  sectionTitle: {
+    fontSize: 14,
+    fontWeight: 800,
+    color: "#1E2A3B"
+  },
+  primaryBtn: {
+    display: "flex",
+    alignItems: "center",
+    gap: 6,
+    padding: "8px 14px",
+    borderRadius: 10,
+    border: "none",
+    background: "#1E2A3B",
+    color: "#fff",
+    fontSize: 13,
+    fontWeight: 700,
+    cursor: "pointer"
+  },
+  calCard: {
+    background: "#fff",
+    borderRadius: 16,
+    padding: 14,
+    border: "1px solid #EDEFF3"
+  },
+  calHead: {
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "space-between",
+    marginBottom: 10
+  },
+  calNavBtn: {
+    width: 28,
+    height: 28,
+    borderRadius: 8,
+    border: "none",
+    background: "#F6F7FA",
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center",
+    cursor: "pointer",
+    color: "#4A6480"
+  },
+  calWeekRow: {
+    display: "grid",
+    gridTemplateColumns: "repeat(7,1fr)",
+    marginBottom: 4
+  },
+  calWeekLabel: {
+    textAlign: "center",
+    fontSize: 11,
+    fontWeight: 700,
+    padding: "4px 0"
+  },
+  calGrid: {
+    display: "grid",
+    gridTemplateColumns: "repeat(7,1fr)",
+    gap: 4
+  },
+  calCellEmpty: {
+    minHeight: 64
+  },
+  calCell: {
+    minHeight: 64,
+    borderRadius: 10,
+    border: "1px solid #F0F1F4",
+    padding: 4,
+    display: "flex",
+    flexDirection: "column",
+    gap: 2,
+    overflow: "hidden"
+  },
+  holidayLabel: {
+    fontSize: 8.5,
+    color: "#D4574B",
+    fontWeight: 600,
+    lineHeight: 1.1
+  },
+  companyLeaveBadge: {
+    display: "flex",
+    alignItems: "center",
+    fontSize: 8.5,
+    fontWeight: 700,
+    color: "#fff",
+    background: "#C89B3C",
+    borderRadius: 5,
+    padding: "1px 4px",
+    width: "fit-content"
+  },
+  calChipsWrap: {
+    display: "flex",
+    flexDirection: "column",
+    gap: 1,
+    marginTop: "auto"
+  },
+  empChip: {
+    fontSize: 8,
+    fontWeight: 700,
+    borderRadius: 4,
+    padding: "1px 3px",
+    lineHeight: 1.3
+  },
+  moreChip: {
+    fontSize: 8,
+    fontWeight: 700,
+    color: "#8A93A3"
+  },
+  legendRow: {
+    display: "flex",
+    flexWrap: "wrap",
+    gap: 12,
+    marginTop: 12,
+    paddingTop: 10,
+    borderTop: "1px solid #F0F1F4"
+  },
+  legendStamp: {
+    width: 15,
+    height: 15,
+    borderRadius: "50%",
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center",
+    fontSize: 8
+  },
+  emptyBox: {
+    background: "#fff",
+    borderRadius: 12,
+    padding: "24px 12px",
+    textAlign: "center",
+    color: "#B0B7C3",
+    fontSize: 13,
+    border: "1px dashed #E4E7EC"
+  },
+  listWrap: {
+    display: "flex",
+    flexDirection: "column",
+    gap: 6
+  },
+  listRow: {
+    display: "flex",
+    alignItems: "center",
+    gap: 10,
+    background: "#fff",
+    borderRadius: 12,
+    padding: "10px 12px",
+    border: "1px solid #EDEFF3"
+  },
+  listIconWrap: {
+    width: 32,
+    height: 32,
+    borderRadius: 9,
+    background: "#F1F5FA",
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center",
+    flexShrink: 0,
+    fontSize: 15
+  },
+  iconBtnGhost: {
+    width: 28,
+    height: 28,
+    borderRadius: 8,
+    border: "none",
+    background: "transparent",
+    color: "#B0B7C3",
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center",
+    cursor: "pointer"
+  },
+  modalOverlay: {
+    position: "fixed",
+    inset: 0,
+    background: "rgba(20,26,36,0.45)",
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center",
+    zIndex: 50,
+    padding: 16
+  },
+  modalCard: {
+    width: "100%",
+    maxWidth: 380,
+    background: "#fff",
+    borderRadius: 18,
+    padding: 20,
+    maxHeight: "88vh",
+    overflowY: "auto"
+  },
+  modalHead: {
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "space-between",
+    marginBottom: 14
+  },
+  fieldLabel: {
+    fontSize: 12,
+    fontWeight: 700,
+    color: "#6B7280",
+    margin: "12px 0 6px"
+  },
+  typeGrid: {
+    display: "grid",
+    gridTemplateColumns: "1fr 1fr",
+    gap: 8
+  },
+  typeBtn: {
+    display: "flex",
+    flexDirection: "column",
+    alignItems: "center",
+    gap: 3,
+    padding: "10px 6px",
+    borderRadius: 12,
+    border: "1.5px solid #E4E7EC",
+    background: "#fff",
+    color: "#4A6480",
+    cursor: "pointer"
+  },
+  typeBtnActive: {
+    background: "#1E2A3B",
+    borderColor: "#1E2A3B",
+    color: "#fff"
+  },
+  dateInput: {
+    width: "100%",
+    padding: "10px 12px",
+    borderRadius: 10,
+    border: "1.5px solid #E4E7EC",
+    fontSize: 13,
+    outline: "none",
+    boxSizing: "border-box"
+  },
+  textInput: {
+    width: "100%",
+    padding: "10px 12px",
+    borderRadius: 10,
+    border: "1.5px solid #E4E7EC",
+    fontSize: 13,
+    outline: "none",
+    boxSizing: "border-box"
+  },
+  readonlyDate: {
+    padding: "10px 12px",
+    borderRadius: 10,
+    background: "#F6F7FA",
+    fontSize: 13,
+    fontWeight: 700,
+    color: "#1E2A3B"
+  },
+  summaryBox: {
+    marginTop: 16,
+    padding: "10px 12px",
+    borderRadius: 10,
+    background: "#F6F7FA",
+    fontSize: 13,
+    color: "#4A6480",
+    textAlign: "center"
+  },
+  submitBtn: {
+    width: "100%",
+    marginTop: 14,
+    padding: "12px 0",
+    borderRadius: 12,
+    border: "none",
+    background: "#1E2A3B",
+    color: "#fff",
+    fontWeight: 700,
+    fontSize: 14,
+    cursor: "pointer",
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6
+  },
+  hintBox: {
+    background: "#F1F5FA",
+    color: "#4A6480",
+    fontSize: 12,
+    lineHeight: 1.5,
+    padding: "10px 12px",
+    borderRadius: 10,
+    marginBottom: 12
+  },
+  smallNumInput: {
+    width: 50,
+    padding: "5px 6px",
+    borderRadius: 7,
+    border: "1.5px solid #E4E7EC",
+    fontSize: 12,
+    textAlign: "center",
+    outline: "none"
+  }
+};
+const root = ReactDOM.createRoot(document.getElementById("root"));
+root.render(/*#__PURE__*/React.createElement(LeaveApp, null));
+</script>
+</body>
+</html>
